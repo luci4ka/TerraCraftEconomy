@@ -29,6 +29,9 @@ public final class PluginConfig {
     @Comment("Ограничение частоты команд (антиспам)")
     public RateLimitSection rateLimit = new RateLimitSection();
 
+    @Comment("Интеграции с другими API")
+    public IntegrationsSection integrations = new IntegrationsSection();
+
     @Configuration
     public static final class LangSection {
         @Comment("Локаль: ru_RU или en_US")
@@ -48,6 +51,15 @@ public final class PluginConfig {
 
         @Comment("Базовая задержка между попытками (мс, экспоненциально: base, base*3, base*9)")
         public long retryBaseDelayMs = 50;
+
+        @Comment("Сколько дней хранить записи в таблице transactions (0 — хранить бессрочно)")
+        public int transactionsRetentionDays = 30;
+
+        @Comment("Количество потоков чтения БД (записи всегда идут одним потоком — гарантия порядка)")
+        public int readThreads = 2;
+
+        @Comment("Размер очереди отложенных операций записи в БД")
+        public int writeQueueCapacity = 8192;
     }
 
     @Configuration
@@ -78,6 +90,9 @@ public final class PluginConfig {
 
         @Comment("Интервал автосохранения (секунды)")
         public int autoSaveInterval = 60;
+
+        @Comment("Максимум записей в кэше балансов (защита от роста на больших серверах)")
+        public int cacheMaxEntries = 50_000;
     }
 
     @Configuration
@@ -94,6 +109,12 @@ public final class PluginConfig {
         @Comment("true — налог уходит в казну сервера, false — сгорает")
         public boolean taxToServer = true;
 
+        @Comment("""
+                UUID счёта-казны, куда зачисляется налог при tax-to-server = true.
+                По умолчанию — нулевой UUID (виртуальный счёт сервера, имя в БД — [Server]).
+                """)
+        public String taxAccountUuid = "00000000-0000-0000-0000-000000000000";
+
         @Comment("Разрешить переводы офлайн-игрокам")
         public boolean allowOffline = true;
 
@@ -102,6 +123,13 @@ public final class PluginConfig {
 
         @Comment("Время на подтверждение (секунды)")
         public int confirmTimeout = 15;
+
+        @Comment("""
+                true — показывать нативный диалог подтверждения (Paper Dialog API),
+                false — старое подтверждение через /payconfirm.
+                Если диалог не удалось показать, автоматически используется /payconfirm.
+                """)
+        public boolean useDialogConfirm = true;
 
         @Comment("Через сколько дней удалять недоставленные pending-платежи (защита от роста таблицы)")
         public int orphanedPendingMaxAgeDays = 7;
@@ -147,5 +175,11 @@ public final class PluginConfig {
 
         @Comment("Кулдаун /balance между вызовами (мс). 0 — без ограничения")
         public long balanceCooldownMs = 500;
+    }
+
+    @Configuration
+    public static final class IntegrationsSection {
+        @Comment("Регистрировать Vault 2 (VaultUnlocked) провайдер, если API присутствует на сервере")
+        public boolean vault2 = true;
     }
 }

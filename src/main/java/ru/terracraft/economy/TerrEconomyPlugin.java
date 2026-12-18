@@ -1,7 +1,10 @@
 package ru.terracraft.economy;
 
+import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.milkbowl.vault.economy.Economy;
 import org.bstats.bukkit.Metrics;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 import ru.terracraft.economy.command.CommandRegistrar;
@@ -18,17 +21,19 @@ import ru.terracraft.economy.listener.PlayerConnectionListener;
 import ru.terracraft.economy.util.CooldownManager;
 import ru.terracraft.economy.util.NotificationManager;
 import ru.terracraft.economy.util.PendingPayManager;
-import ru.terracraft.economy.util.PlayerResolver;
 import ru.terracraft.economy.util.UpdateNotifier;
 
-import java.math.BigDecimal;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 public final class TerrEconomyPlugin extends JavaPlugin {
 
     private static final int BSTATS_ID = 35044;
-    private static final long ORPHANED_CLEANUP_PERIOD_TICKS = 72_000L;
+    private static final long MAINTENANCE_PERIOD_SECONDS = 3600L;
 
     private ConfigLoader configLoader;
     private PluginConfig pluginConfig;
@@ -43,14 +48,15 @@ public final class TerrEconomyPlugin extends JavaPlugin {
     private NotificationManager notifier;
     private PendingPayManager pendingPayManager;
     private CooldownManager cooldownManager;
-    private CommandRegistrar commandRegistrar;
     private TerrEconomyExpansion papiExpansion;
 
-    private int autoSaveTaskId = -1;
-    private int pendingCleanupTaskId = -1;
-    private int orphanedCleanupTaskId = -1;
-    private int evictTaskId = -1;
+    private ScheduledTask autoSaveTask;
+    private ScheduledTask pendingCleanupTask;
+    private ScheduledTask maintenanceTask;
+
     private boolean economyRegistered = false;
+    /** UUID → имя онлайн-игроков; обновляется в join/quit (Folia-безопасно, без обращения к Server из чужих потоков). */
+    private final Map<UUID, String> onlinePlayers = new ConcurrentHashMap<>();
 
     @Override
     public void onLoad() {
@@ -62,14 +68,13 @@ public final class TerrEconomyPlugin extends JavaPlugin {
 
         this.databaseProvider = new DatabaseProvider(this, pluginConfig);
         if (!databaseProvider.initialize()) {
-            getLogger().severe("Не удалось инициализировать БД. Отключаю плагин.");
-            getServer().getPluginManager().disablePlugin(this);
+            getSLF4JLogger().error("Не удалось инициализировать БД — плагин будет выключен.");
             return;
         }
         this.playerRepository = new PlayerRepository(this, databaseProvider, pluginConfig);
 
         this.cache = new EconomyCache(pluginConfig);
-        this.economyService = new EconomyService(cache, playerRepository, pluginConfig);
+        this.economyService = new EconomyService(cache, playerRepository, pluginConfig, getLogger());
         this.economyProvider = new TerrEconomyProvider(this, economyService, pluginConfig);
 
         getServer().getServicesManager().register(
@@ -79,44 +84,204 @@ public final class TerrEconomyPlugin extends JavaPlugin {
                 ServicePriority.High);
         this.economyRegistered = true;
 
-        getLogger().info("Economy-сервис зарегистрирован (onLoad).");
+        getSLF4JLogger().info("Economy-сервис зарегистрирован (onLoad).");
     }
 
     @Override
     public void onEnable() {
-        if (!economyRegistered) {
-            getLogger().severe("Economy-сервис не зарегистрирован — выключаю плагин.");
+        if (!economyRegistered || playerRepository == null) {
+            getSLF4JLogger().error("Инициализация не завершена (БД/Vault) — выключаю плагин.");
             getServer().getPluginManager().disablePlugin(this);
             return;
         }
 
-        registerPapi();
-
         this.notifier = new NotificationManager(pluginConfig, langManager);
         this.pendingPayManager = new PendingPayManager(pluginConfig);
         this.cooldownManager = new CooldownManager(pluginConfig);
+
+        registerPapi();
+        registerVault2();
 
         getServer().getPluginManager().registerEvents(
                 new PlayerConnectionListener(this, cache, playerRepository,
                         pluginConfig, economyService, notifier),
                 this);
 
-        this.commandRegistrar = new CommandRegistrar(
-                this, economyService, langManager, notifier, cooldownManager);
-        this.commandRegistrar.register();
+        // Нативный Brigadier Paper: команды регистрируются через lifecycle-событие.
+        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
+                new CommandRegistrar(this).register(event.registrar()));
 
-        scheduleAutoSave();
-        schedulePendingCleanup();
-        scheduleOrphanedCleanup();
-        scheduleEviction();
+        scheduleTasks();
 
         new Metrics(this, BSTATS_ID);
 
         this.updateNotifier = new UpdateNotifier(this, pluginConfig);
         this.updateNotifier.checkAsync();
 
-        getLogger().info("TerrEconomy включён.");
+        getSLF4JLogger().info("TerrEconomy включён.");
     }
+
+    // ============ Планировщики (Paper + Folia) ============
+
+    private void scheduleTasks() {
+        long intervalSec = Math.max(1L, pluginConfig.economy.autoSaveInterval);
+
+        // Автосейв + обслуживание кэша в одном таске: эвикция всегда идёт ПОСЛЕ flush.
+        autoSaveTask = getServer().getAsyncScheduler().runAtFixedRate(
+                this,
+                task -> autoSaveAndMaintain(),
+                intervalSec, intervalSec, TimeUnit.SECONDS);
+
+        pendingCleanupTask = getServer().getAsyncScheduler().runAtFixedRate(
+                this,
+                task -> pendingPayManager.cleanup(),
+                60L, 60L, TimeUnit.SECONDS);
+
+        maintenanceTask = getServer().getAsyncScheduler().runAtFixedRate(
+                this,
+                task -> runDbMaintenance(),
+                300L, MAINTENANCE_PERIOD_SECONDS, TimeUnit.SECONDS);
+    }
+
+    private void cancelTasks() {
+        if (autoSaveTask != null) {
+            autoSaveTask.cancel();
+            autoSaveTask = null;
+        }
+        if (pendingCleanupTask != null) {
+            pendingCleanupTask.cancel();
+            pendingCleanupTask = null;
+        }
+        if (maintenanceTask != null) {
+            maintenanceTask.cancel();
+            maintenanceTask = null;
+        }
+    }
+
+    /**
+     * Автосейв инкрементальный: только изменённые записи, с версиями.
+     * При сбое flush dirty-пометка НЕ снимается — данные повторятся на следующем тике.
+     */
+    public void flushDirtyAsync() {
+        if (playerRepository == null || economyService == null) return;
+        var snapshot = economyService.snapshotDirty();
+        if (snapshot.isEmpty()) return;
+
+        playerRepository.flushAllAsync(snapshot.balances()).thenAccept(ok -> {
+            if (ok) {
+                economyService.clearDirty(snapshot);
+            } else {
+                getSLF4JLogger().warn(
+                        "Автосейв не удался — {} записей останутся в dirty-set до следующего раза.",
+                        snapshot.balances().size());
+            }
+        });
+    }
+
+    private void autoSaveAndMaintain() {
+        if (playerRepository == null || economyService == null || cache == null) return;
+
+        var snapshot = economyService.snapshotDirty();
+        if (snapshot.isEmpty()) {
+            maintainCache();
+            return;
+        }
+        playerRepository.flushAllAsync(snapshot.balances()).thenAccept(ok -> {
+            if (ok) {
+                economyService.clearDirty(snapshot);
+            } else {
+                getSLF4JLogger().warn(
+                        "Автосейв не удался — {} записей останутся в dirty-set до следующего раза.",
+                        snapshot.balances().size());
+            }
+            maintainCache();
+        });
+    }
+
+    private void maintainCache() {
+        if (cache == null) return;
+        long ttlMs = Math.max(1L, pluginConfig.economy.autoSaveInterval) * 1000L * 4;
+        int removed = cache.evictIdle(ttlMs, this::isOnline);
+        if (cache.isOverflowRequested()) {
+            removed += cache.evictOverflow(this::isOnline);
+        }
+        if (removed > 0) {
+            getSLF4JLogger().debug("EconomyCache: вытеснено {} неактивных записей.", removed);
+        }
+    }
+
+    private void runDbMaintenance() {
+        if (playerRepository == null) return;
+
+        int maxAgeDays = Math.max(1, pluginConfig.pay.orphanedPendingMaxAgeDays);
+        playerRepository.deleteOrphanedPendingPaymentsAsync(maxAgeDays).thenAccept(removed -> {
+            if (removed != null && removed > 0) {
+                getSLF4JLogger().info("Удалено «мёртвых» pending-платежей: {}", removed);
+            }
+        });
+
+        int retentionDays = pluginConfig.database.transactionsRetentionDays;
+        if (retentionDays > 0) {
+            playerRepository.pruneTransactionsAsync(retentionDays).thenAccept(removed -> {
+                if (removed != null && removed > 0) {
+                    getSLF4JLogger().info("Очищено старых записей аудита: {}", removed);
+                }
+            });
+        }
+    }
+
+    // ============ Онлайн-трекер ============
+
+    public void markOnline(Player player) {
+        onlinePlayers.put(player.getUniqueId(), player.getName());
+        langManager.updatePlayerLocale(player);
+    }
+
+    public void markOffline(UUID uuid) {
+        onlinePlayers.remove(uuid);
+        langManager.removePlayerLocale(uuid);
+        if (cooldownManager != null) cooldownManager.clear(uuid);
+    }
+
+    public boolean isOnline(UUID uuid) {
+        return onlinePlayers.containsKey(uuid);
+    }
+
+    public Collection<String> onlineNames() {
+        return List.copyOf(onlinePlayers.values());
+    }
+
+    public Map<UUID, String> onlinePlayersSnapshot() {
+        return Map.copyOf(onlinePlayers);
+    }
+
+    // ============ Vault 2 (VaultUnlocked) ============
+
+    private void registerVault2() {
+        if (!pluginConfig.integrations.vault2) return;
+        try {
+            Class<?> hook = Class.forName("ru.terracraft.economy.hook.Vault2Hook");
+            boolean ok = (boolean) hook
+                    .getMethod("register", TerrEconomyPlugin.class,
+                            ru.terracraft.economy.economy.EconomyService.class, PluginConfig.class)
+                    .invoke(null, this, economyService, pluginConfig);
+            if (ok) {
+                getSLF4JLogger().info("Vault 2 (VaultUnlocked) провайдер зарегистрирован.");
+            }
+        } catch (Throwable t) {
+            getSLF4JLogger().debug("Vault 2 API недоступен: {}", t.toString());
+        }
+    }
+
+    private void unregisterVault2() {
+        try {
+            Class<?> hook = Class.forName("ru.terracraft.economy.hook.Vault2Hook");
+            hook.getMethod("unregister", TerrEconomyPlugin.class).invoke(null, this);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ============ PAPI ============
 
     private void registerPapi() {
         if (!getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) return;
@@ -129,87 +294,19 @@ public final class TerrEconomyPlugin extends JavaPlugin {
         try {
             this.papiExpansion.unregister();
         } catch (RuntimeException e) {
-            getLogger().fine("unregister PAPI: " + e.getMessage());
+            getSLF4JLogger().debug("unregister PAPI: {}", e.getMessage());
         }
         this.papiExpansion = null;
     }
 
-    /**
-     * Автосейв: инкрементальный — только изменённые с прошлого вызова.
-     * <p>При сбое БД ({@code flushAll == false}) dirty-set <b>не очищается</b>
-     * — данные повторятся на следующем тике. Полный {@link EconomyCache#snapshot()}
-     * используется только в {@code onDisable}/{@code reloadPlugin}.
-     */
-    private void scheduleAutoSave() {
-        long interval = Math.max(1L, pluginConfig.economy.autoSaveInterval) * 20L;
-        autoSaveTaskId = getServer().getScheduler()
-                .runTaskTimerAsynchronously(this, () -> {
-                    if (playerRepository == null || economyService == null) return;
-                    Map<UUID, BigDecimal> dirty = economyService.snapshotDirty();
-                    if (dirty.isEmpty()) return;
-                    boolean ok = playerRepository.flushAll(dirty);
-                    if (ok) {
-                        economyService.clearDirty(dirty.keySet());
-                    } else {
-                        getLogger().warning(
-                                "Автосейв не удался — " + dirty.size()
-                                        + " записей останутся в dirty-set до следующего раза.");
-                    }
-                }, interval, interval)
-                .getTaskId();
-    }
-
-    private void schedulePendingCleanup() {
-        pendingCleanupTaskId = getServer().getScheduler()
-                .runTaskTimerAsynchronously(this, pendingPayManager::cleanup, 1200L, 1200L)
-                .getTaskId();
-    }
-
-    private void scheduleOrphanedCleanup() {
-        orphanedCleanupTaskId = getServer().getScheduler()
-                .runTaskTimerAsynchronously(this, () -> {
-                    if (playerRepository == null) return;
-                    int maxAgeDays = Math.max(1, pluginConfig.pay.orphanedPendingMaxAgeDays);
-                    playerRepository.deleteOrphanedPendingPaymentsAsync(maxAgeDays)
-                            .thenAccept(removed -> {
-                                if (removed > 0) {
-                                    getLogger().info("Удалено «мёртвых» pending-платежей: " + removed);
-                                }
-                            });
-                }, ORPHANED_CLEANUP_PERIOD_TICKS, ORPHANED_CLEANUP_PERIOD_TICKS)
-                .getTaskId();
-    }
-
-    private void scheduleEviction() {
-        long interval = Math.max(1L, pluginConfig.economy.autoSaveInterval) * 20L * 4;
-        evictTaskId = getServer().getScheduler()
-                .runTaskTimerAsynchronously(this, () -> {
-                    if (cache == null || playerRepository == null) return;
-                    long ttl = Math.max(1L, pluginConfig.economy.autoSaveInterval) * 1000L * 4;
-                    int removed = cache.evictIdle(ttl, uuid -> getServer().getPlayer(uuid) != null);
-                    if (removed > 0) {
-                        getLogger().fine("EconomyCache evicted " + removed + " idle entries.");
-                    }
-                }, interval, interval)
-                .getTaskId();
-    }
-
     @Override
     public void onDisable() {
-        cancelTask(autoSaveTaskId);
-        autoSaveTaskId = -1;
-        cancelTask(pendingCleanupTaskId);
-        pendingCleanupTaskId = -1;
-        cancelTask(orphanedCleanupTaskId);
-        orphanedCleanupTaskId = -1;
-        cancelTask(evictTaskId);
-        evictTaskId = -1;
+        cancelTasks();
 
-        if (commandRegistrar != null) {
-            commandRegistrar.unregister();
-        }
         unregisterPapi();
-        PlayerResolver.clearCache();
+        unregisterVault2();
+        langManager.clearPlayerLocales();
+        onlinePlayers.clear();
         if (cooldownManager != null) {
             cooldownManager.clearAll();
         }
@@ -219,7 +316,7 @@ public final class TerrEconomyPlugin extends JavaPlugin {
             try {
                 playerRepository.flushAll(cache.snapshot());
             } catch (Throwable t) {
-                getLogger().warning("Не удалось сохранить балансы при выключении: " + t.getMessage());
+                getSLF4JLogger().warn("Не удалось сохранить балансы при выключении: {}", t.getMessage());
             }
         }
 
@@ -236,71 +333,32 @@ public final class TerrEconomyPlugin extends JavaPlugin {
             economyRegistered = false;
         }
 
-        getLogger().info("TerrEconomy выключен.");
-    }
-
-    private void cancelTask(int id) {
-        if (id != -1) {
-            getServer().getScheduler().cancelTask(id);
-        }
+        getSLF4JLogger().info("TerrEconomy выключен.");
     }
 
     public void reloadPlugin() {
         if (!economyRegistered) {
-            getLogger().warning("Перезагрузка невозможна: плагин ещё не инициализирован.");
+            getSLF4JLogger().warn("Перезагрузка невозможна: плагин ещё не инициализирован.");
             return;
         }
 
         configLoader.load();
         langManager.reload();
-        PlayerResolver.clearCache();
-
-        this.notifier = new NotificationManager(pluginConfig, langManager);
-        this.pendingPayManager = new PendingPayManager(pluginConfig);
-        this.cooldownManager.clearAll();
-        this.cooldownManager = new CooldownManager(pluginConfig);
-
-        if (commandRegistrar != null) {
-            commandRegistrar.unregister();
-        }
-        this.commandRegistrar = new CommandRegistrar(
-                this, economyService, langManager, notifier, cooldownManager);
-        this.commandRegistrar.register();
+        cooldownManager.clearAll();
 
         unregisterPapi();
         registerPapi();
 
-        // Перед перезапуском автосейва с новым интервалом — полный flush.
-        if (cache != null && playerRepository != null) {
-            try {
-                playerRepository.flushAll(cache.snapshot());
-            } catch (Throwable t) {
-                getLogger().warning("Не удалось сохранить балансы при reload: " + t.getMessage());
-            }
-        }
+        // Сбросить накопленные изменения перед сменой интервала (без блокировки потока).
+        flushDirtyAsync();
 
-        if (autoSaveTaskId != -1) {
-            getServer().getScheduler().cancelTask(autoSaveTaskId);
-        }
-        scheduleAutoSave();
+        cancelTasks();
+        scheduleTasks();
 
-        if (pendingCleanupTaskId != -1) {
-            getServer().getScheduler().cancelTask(pendingCleanupTaskId);
-        }
-        schedulePendingCleanup();
-
-        if (orphanedCleanupTaskId != -1) {
-            getServer().getScheduler().cancelTask(orphanedCleanupTaskId);
-        }
-        scheduleOrphanedCleanup();
-
-        if (evictTaskId != -1) {
-            getServer().getScheduler().cancelTask(evictTaskId);
-        }
-        scheduleEviction();
-
-        getLogger().info("Конфигурация перезагружена.");
+        getSLF4JLogger().info("Конфигурация перезагружена.");
     }
+
+    // ============ Геттеры ============
 
     public ConfigLoader getConfigLoader() { return configLoader; }
     public PluginConfig getPluginConfig() { return pluginConfig; }

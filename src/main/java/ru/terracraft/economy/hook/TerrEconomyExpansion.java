@@ -38,7 +38,16 @@ public class TerrEconomyExpansion extends PlaceholderExpansion {
     public String onRequest(OfflinePlayer player, @NotNull String params) {
         if (player == null) return null;
 
-        BigDecimal balance = economyService.getBalance(player.getUniqueId());
+        var uuid = player.getUniqueId();
+        BigDecimal balance;
+        if (economyService.hasAccount(uuid)) {
+            balance = economyService.getBalance(uuid);
+        } else {
+            // Офлайн-игрок не в кэше: не блокируем поток, но запускаем предзагрузку
+            // (не чаще раза в 30 секунд) — следующие запросы вернут реальный баланс.
+            economyService.prefetchBalanceAsync(uuid);
+            balance = BigDecimal.ZERO;
+        }
 
         return switch (params.toLowerCase(Locale.ROOT)) {
             case "balance" -> balance.toPlainString();

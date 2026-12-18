@@ -1,21 +1,23 @@
 # TerraCraftEconomy
 
-[![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)](https://github.com/luci4ka/TerrCraftEconomy/releases)
-[![Paper](https://img.shields.io/badge/Paper-26.3-orange.svg)](https://papermc.io/)
+[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/luci4ka/TerrCraftEconomy/releases)
+[![Paper](https://img.shields.io/badge/Paper-26.2-orange.svg)](https://papermc.io/)
 [![Java](https://img.shields.io/badge/Java-25-red.svg)](https://adoptium.net/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Экономический плагин для Paper-серверов с поддержкой Vault, офлайн-переводов, налогов, подтверждения крупных переводов, логирования транзакций и локализации.
+Экономический плагин для Paper (включая Folia) с поддержкой Vault, офлайн-переводов, налогов, подтверждения крупных переводов, логирования транзакций и локализации. Команды — на нативном Brigadier Paper (без внешних библиотек).
 
 ---
 
 ## ✨ Возможности
 
-- 💰 **Полноценная экономика** — баланс, переводы, админ-команды
-- 🔌 **Vault-совместимость** — работает со всеми плагинами через Vault
+- 💰 **Полноценная экономика** — баланс, переводы, админ-команды, топ `/baltop`
+- 🧵 **Folia-совместимость** — единые планировщики Paper (AsyncScheduler / EntityScheduler)
+- ⌨️ **Нативный Brigadier** — команды на Brigadier API Paper, без CommandAPI
+- 🔌 **Vault-совместимость** — Vault (legacy) + Vault 2 (VaultUnlocked) с BigDecimal-балансами
 - 📬 **Офлайн-переводы** — платёж доставляется при входе получателя
 - 💸 **Налог на перевод** — настраиваемый процент, минимум/максимум, опция «в казну»
-- ✅ **Подтверждение крупных переводов** — защита от опечаток через `/payconfirm`
+- ✅ **Подтверждение крупных переводов** — нативный диалог Paper Dialog API (`pay.use-dialog-confirm`) с fallback на `/payconfirm`
 - 📜 **Логирование транзакций** — все операции пишутся в таблицу `transactions`
 - 🧹 **Очистка мёртвых аккаунтов** — `/eco cleanup <days>`
 - 🌍 **Мультиязычность** — у каждого игрока свой язык (клиентская локаль)
@@ -32,12 +34,12 @@
 ## 📦 Установка
 
 1. Скачай последний релиз из [Releases](https://github.com/luci4ka/TerrCraftEconomy/releases).
-2. Положи `TerrCraftEconomy-1.0.1.jar` в папку `plugins/`.
+2. Положи `TerrCraftEconomy-2.0.0.jar` в папку `plugins/`.
 3. Установи зависимости:
    - [Vault](https://www.spigotmc.org/resources/vault.34315/) — **обязательно**
-   - [CommandAPI](https://commandapi.jorel.dev/) — **обязательно**
    - [MineSQL](https://github.com/CarmJos/MineSQL) — **обязательно** (для подключения к MariaDB)
    - [PlaceholderAPI](https://www.spigotmc.org/resources/placeholderapi.6245/) — опционально
+   - [VaultUnlocked](https://github.com/TheNewEconomy/VaultUnlocked) — опционально (Vault 2 API)
 4. Запусти сервер.
 5. Настрой источник данных в `plugins/MineSQL/config.yml` (см. ниже).
 6. Настрой `plugins/TerrCraftEconomy/config.yml` под себя.
@@ -69,6 +71,7 @@ databases:
 | `/bal`, `/money` | Алиасы `/balance` | — |
 | `/pay <игрок> <сумма>` | Перевести деньги игроку | — |
 | `/payconfirm` | Подтвердить крупный перевод | — |
+| `/baltop` | Топ-10 богатейших игроков | — |
 | `/eco give <игрок> <сумма>` | Выдать деньги | `terracraft.economy.admin` |
 | `/eco take <игрок> <сумма>` | Забрать деньги | `terracraft.economy.admin` |
 | `/eco set <игрок> <сумма>` | Установить баланс | `terracraft.economy.admin` |
@@ -83,6 +86,7 @@ databases:
 | Право | Описание | По умолчанию |
 |---|---|---|
 | `terracraft.economy.admin` | Доступ к `/eco ...` | OP |
+| `terracraft.economy.balance.others` | Просмотр баланса других игроков | OP |
 
 ---
 
@@ -119,6 +123,8 @@ economy:
   auto-save-interval: 60
 
 pay:
+  # true — нативный диалог подтверждения (Paper Dialog API), false — /payconfirm
+  use-dialog-confirm: true
   # Процент налога (0 — отключено)
   tax-percent: 0.0
   # Минимальная сумма, с которой берётся налог
@@ -154,6 +160,47 @@ updates:
 ```
 
 > **Про ключи конфига.** ConfigLib сериализует поля в kebab-case (`startingBalance` → `starting-balance`). В коде поля называются в camelCase — это нормально, ConfigLib сам преобразует.
+
+### Новые настройки (2.0.0)
+
+```yaml
+database:
+  # Хранить записи аудита N дней (0 — бессрочно)
+  transactions-retention-days: 30
+  # Потоки чтения (записи всегда идут одним потоком — гарантия порядка)
+  read-threads: 2
+  # Размер очереди записи
+  write-queue-capacity: 8192
+economy:
+  # Максимум записей в кэше балансов
+  cache-max-entries: 50000
+pay:
+  # UUID счёта-казны (при tax-to-server: true)
+  tax-account-uuid: "00000000-0000-0000-0000-000000000000"
+```
+
+```yaml
+pay:
+  # Нативный диалог подтверждения перевода (Paper Dialog API)
+  use-dialog-confirm: true
+integrations:
+  # Регистрировать Vault 2 (VaultUnlocked) провайдер, если API есть на сервере
+  vault2: true
+```
+
+### Миграция БД (автоматически при старте)
+
+Версия 2.0.0 добавляет идемпотентность и аудит: колонки `operation_id` в `pending_payments`/`transactions`
+(уникальные индексы), `actor_uuid` и `balance_after` в `transactions`, индексы по `created_at`.
+Миграции выполняются при запуске; существующие данные (включая дубликаты pending) не теряются.
+
+---
+
+## 🧵 Folia
+
+Плагин не использует `BukkitScheduler`: автосейв, чистка и обслуживание кэша идут через `AsyncScheduler`,
+а любые действия с игроком (сообщения, Title, ActionBar, звук) — через `EntityScheduler` игрока.
+Поэтому один и тот же JAR работает и на Paper, и на Folia.
 
 ---
 
@@ -201,6 +248,22 @@ Economy economy = rsp.getProvider();
 economy.depositPlayer(player, 100.0);
 ```
 
+### Vault 2 (VaultUnlocked)
+
+Если на сервере установлен VaultUnlocked, плагин автоматически регистрирует провайдер
+`net.milkbowl.vault2.economy.Economy` (отключается через `integrations.vault2: false`):
+BigDecimal-балансы без конвертации в `double`, одна валюта (`economy.currency-name-plural`),
+shared-аккаунты не поддерживаются. Если VaultUnlocked отсутствует, класс провайдера
+не загружается и плагин работает только как Vault 1.
+
+### Офлайн-игроки в Vault/PAPI
+
+- Vault: если аккаунта нет в кэше (офлайн-игрок), баланс лениво подгружается из БД при первом
+  запросе и остаётся в кэше; `createPlayerAccount` не перезаписывает существующий баланс.
+- PAPI: плейсхолдеры не блокируют поток — при первом запросе для незагруженного игрока
+  запускается асинхронная предзагрузка (не чаще раза в 30 с), следующие запросы возвращают
+  реальный баланс.
+
 ### Банки
 
 `hasBankSupport() = false` — общие счёта (Vault bank accounts) **не поддерживаются**. Это стандартная практика для базовых экономик: банки — нишевая фича, которую большинство Vault-потребителей не использует. При попытке вызвать bank-методы возвращается `EconomyResponse.NOT_IMPLEMENTED`.
@@ -226,7 +289,7 @@ economy.depositPlayer(player, 100.0);
 ### Требования
 
 - **JDK 25** ([Adoptium](https://adoptium.net/))
-- **Gradle 9.0** (или используй wrapper)
+- **Gradle 9.x** (wrapper уже в репозитории)
 
 ### Команды
 
@@ -236,21 +299,23 @@ cd TerrCraftEconomy
 ./gradlew clean shadowJar
 ```
 
-Готовый JAR появится в `build/libs/TerrCraftEconomy-1.0.1.jar`.
+Готовый JAR появится в `build/libs/TerrCraftEconomy-2.0.0.jar`.
+
+Тесты: `./gradlew test`.
 
 ### Структура проекта
 
 ```
 src/main/java/ru/terracraft/economy/
 ├── TerrEconomyPlugin.java       # главный класс
-├── command/                     # команды на CommandAPI
+├── command/                     # команды на нативном Brigadier Paper
 ├── config/                      # PluginConfig + ConfigLoader
 ├── db/                          # DatabaseProvider + PlayerRepository
 ├── economy/                     # EconomyService, EconomyCache, Vault-провайдер
 ├── hook/                        # TerrEconomyExpansion (PlaceholderAPI)
 ├── lang/                        # LangManager + LangKey (enum)
 ├── listener/                    # PlayerConnectionListener
-└── util/                        # NotificationManager, UpdateNotifier, PendingPayManager
+└── util/                        # NotificationManager, Amounts, Schedulers, CooldownManager, ...
 
 src/main/resources/
 ├── paper-plugin.yml
@@ -261,7 +326,7 @@ src/main/resources/
 
 ### Зависимости в `paper-plugin.yml`
 
-`Vault`, `CommandAPI` и `MineSQL` объявлены с `join-classpath: true` — их классы используются в runtime (реализация Vault-провайдера, регистрация команд, доступ к `SQLManager`). `PlaceholderAPI` — опционально.
+`Vault` и `MineSQL` объявлены с `join-classpath: true` — их классы используются в runtime (реализация Vault-провайдера, доступ к `SQLManager`). `PlaceholderAPI` и `VaultUnlocked` — опционально. CommandAPI больше не требуется: команды регистрируются через нативный Brigadier Paper (`LifecycleEvents.COMMANDS`).
 
 ---
 
@@ -278,6 +343,15 @@ src/main/resources/
 - [x] Подтверждение крупных переводов
 - [x] Логирование транзакций в БД
 - [x] Очистка мёртвых аккаунтов
+- [x] Folia-совместимость (единые планировщики Paper)
+- [x] Команды на нативном Brigadier Paper
+- [x] Топ `/baltop`
+- [x] Налог в казну (`tax-to-server` + `tax-account-uuid`)
+- [x] Идемпотентность БД (`operation_id`), ретеншн аудита, аудит с `actor_uuid`/`balance_after`
+- [x] Юнит-тесты (кэш, парсер сумм) + Gradle Wrapper
+- [x] Vault 2 (VaultUnlocked) провайдер
+- [x] Dialog-подтверждение перевода (Paper Dialog API)
+- [x] Ленивая загрузка офлайн-балансов (Vault) и предзагрузка для PAPI
 - [x] PlaceholderAPI-расширение (включая сокращения)
 - [x] Миграция на MineSQL + MariaDB
 - [x] Флаг `give-starting-balance` для отключения стартового бонуса

@@ -12,10 +12,13 @@ import org.bukkit.plugin.Plugin;
 import ru.terracraft.economy.config.PluginConfig;
 
 import java.io.File;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
@@ -43,8 +46,12 @@ public class LangManager {
     private volatile String defaultLocale;
 
     private final Map<String, Map<String, String>> localeCache = new ConcurrentHashMap<>();
+    /** Ключи из ресурсов jar — используются, если в файле игрока ключа ещё нет (после обновления плагина). */
+    private final Map<String, Map<String, String>> bundledDefaults = new ConcurrentHashMap<>();
     private final Map<String, String> prefixCache = new ConcurrentHashMap<>();
     private final Map<String, CurrencyForms> currencyCache = new ConcurrentHashMap<>();
+    /** Кэш клиентской локали игроков: обновляется при входе, чтобы не трогать Player из чужих потоков. */
+    private final Map<UUID, String> playerLocales = new ConcurrentHashMap<>();
 
     public LangManager(Plugin plugin, PluginConfig config) {
         this.plugin = plugin;
@@ -55,6 +62,7 @@ public class LangManager {
     public void reload() {
         this.defaultLocale = config.lang.locale;
         localeCache.clear();
+        bundledDefaults.clear();
         prefixCache.clear();
         currencyCache.clear();
 
@@ -85,9 +93,22 @@ public class LangManager {
         }
 
         YamlConfigurationProperties props = YamlConfigurationProperties.newBuilder().build();
-        YamlConfigurationStore<LangFile> store =
-                new YamlConfigurationStore<>(LangFile.class, props);
+        YamlConfigurationStore<LangFile> store = new YamlConfigurationStore<>(LangFile.class, props);
 
+        // 1) дефолты из jar (могут содержать ключи, появившиеся в новой версии плагина)
+        try (InputStream in = plugin.getResource(fileName)) {
+            if (in != null) {
+                LangFile defaults = store.read(in);
+                if (defaults.messages != null) {
+                    bundledDefaults.put(locale, Map.copyOf(defaults.messages));
+                }
+            }
+        } catch (Exception e) {
+            plugin.getLogger().fine("Не удалось прочитать встроенные языковые ресурсы " + fileName
+                    + ": " + e.getMessage());
+        }
+
+        // 2) пользовательский файл
         try {
             LangFile langFileObj = store.load(langFile.toPath());
             prefixCache.put(locale, langFileObj.prefix != null
@@ -105,17 +126,49 @@ public class LangManager {
         }
     }
 
-    private String resolveLocale(Player player) {
-        if (player == null) return defaultLocale;
+    // ============ Локаль игрока ============
 
-        Locale locale = player.locale();
+    /**
+     * Кэширует локаль игрока. Вызывать в {@code PlayerJoinEvent} (поток региона игрока).
+     */
+    public void updatePlayerLocale(Player player) {
+        if (player == null) return;
+        try {
+            playerLocales.put(player.getUniqueId(), localeCodeFor(player.locale()));
+        } catch (RuntimeException e) {
+            plugin.getLogger().fine("Не удалось прочитать локаль игрока: " + e.getMessage());
+        }
+    }
+
+    public void removePlayerLocale(UUID uuid) {
+        if (uuid != null) playerLocales.remove(uuid);
+    }
+
+    public void clearPlayerLocales() {
+        playerLocales.clear();
+    }
+
+    private String localeCodeFor(Locale locale) {
+        if (locale == null) return defaultLocale;
         String code = locale.getLanguage() + "_" + locale.getCountry();
         if (localeCache.containsKey(code)) return code;
-
         String byLang = findLocaleByLanguage(locale.getLanguage());
-        if (byLang != null) return byLang;
+        return byLang != null ? byLang : defaultLocale;
+    }
 
-        return defaultLocale;
+    private String resolveLocale(Player player) {
+        if (player == null) return defaultLocale;
+        String cached = playerLocales.get(player.getUniqueId());
+        if (cached != null) return cached;
+        try {
+            String code = localeCodeFor(player.locale());
+            playerLocales.put(player.getUniqueId(), code);
+            return code;
+        } catch (RuntimeException e) {
+            // На Folia чтение сущности из чужого потока может быть запрещено —
+            // безопасно откатываемся на локаль по умолчанию.
+            return defaultLocale;
+        }
     }
 
     private String findLocaleByLanguage(String lang) {
@@ -129,20 +182,21 @@ public class LangManager {
         return rawFor(resolveLocale(player), key);
     }
 
-    public String raw(Player player, LangKey key, Map<String, String> placeholders) {
-        String template = rawFor(resolveLocale(player), key);
-        return substitute(template, placeholders);
-    }
-
     private String rawFor(String locale, LangKey key) {
+        String k = key.key();
         Map<String, String> map = localeCache.get(locale);
         if (map != null) {
-            String value = map.get(key.key());
+            String value = map.get(k);
             if (value != null) return value;
         }
-        String fallback = FALLBACK.get(key.key());
+        Map<String, String> defaults = bundledDefaults.get(locale);
+        if (defaults != null) {
+            String value = defaults.get(k);
+            if (value != null) return value;
+        }
+        String fallback = FALLBACK.get(k);
         if (fallback != null) return fallback;
-        return "<red>Missing lang key: " + key.key();
+        return "<red>Missing lang key: " + k;
     }
 
     public Component msgNoPrefix(Player player, LangKey key, Map<String, String> placeholders) {
@@ -201,8 +255,7 @@ public class LangManager {
      * </ul>
      */
     public String currencyFor(Player player, BigDecimal amount) {
-        String locale = resolveLocale(player);
-        return currencyFor(locale, amount);
+        return currencyFor(resolveLocale(player), amount);
     }
 
     public String currencyFor(String locale, BigDecimal amount) {
@@ -210,7 +263,7 @@ public class LangManager {
         if (forms == null) forms = currencyCache.get(defaultLocale);
         if (forms == null) return "";
 
-        long n = amount.abs().setScale(0, java.math.RoundingMode.HALF_UP).longValue();
+        long n = amount.abs().setScale(0, RoundingMode.HALF_UP).longValue();
         long mod100 = n % 100;
         long mod10 = n % 10;
 
@@ -225,20 +278,15 @@ public class LangManager {
     }
 
     /**
-     * Форматирует сумму с плюрализованным названием валюты.
-     * Не включает символ {@code $} — только число + название.
-     * Пример: {@code "100.00 монет"}, {@code "1 монета"}.
+     * Форматирует сумму с плюрализованным названием валюты (без символа валюты).
      */
     public Component formatCurrency(Player player, BigDecimal amount) {
         String currency = currencyFor(player, amount);
-        String number = amount.toPlainString();
-        return Component.text(number + " " + currency);
+        return Component.text(amount.toPlainString() + " " + currency);
     }
 
     /**
-     * То же, но с локализованным цветом/форматом из YAML:
-     * ключ {@code currency.format} — {@code "<white><amount> <currency>"}.
-     * Если ключа нет — fallback на {@link #formatCurrency(Player, BigDecimal)}.
+     * То же, но с локализованным цветом/форматом из YAML: ключ {@code currency.format}.
      */
     public Component formatCurrencyStyled(Player player, BigDecimal amount) {
         String template = rawFor(resolveLocale(player), LangKey.CURRENCY_FORMAT);
@@ -252,15 +300,6 @@ public class LangManager {
     }
 
     // ============ Внутреннее ============
-
-    private String substitute(String template, Map<String, String> placeholders) {
-        if (placeholders == null || placeholders.isEmpty()) return template;
-        String result = template;
-        for (var e : placeholders.entrySet()) {
-            result = result.replace("<" + e.getKey() + ">", e.getValue());
-        }
-        return result;
-    }
 
     private Component deserialize(String template, Map<String, String> placeholders) {
         try {

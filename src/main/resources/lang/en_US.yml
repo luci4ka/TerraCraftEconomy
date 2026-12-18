@@ -20,6 +20,13 @@ messages:
   general.payconfirm: "<yellow>Confirm transfer of <white><amount> <symbol></white> to <yellow><target></yellow>. Type <white>/payconfirm</white> within <white><timeout></white> seconds."
   general.payconfirm-replaced: "<yellow>Previous request (<white><old_amount> <symbol></white> → <yellow><old_target></yellow>) cancelled. Confirm new: <white><amount> <symbol></white> → <yellow><target></yellow>. Type <white>/payconfirm</white> within <white><timeout></white> seconds."
   general.payconfirm-timeout: "<red>No active transfer or confirmation timed out."
+  general.payconfirm-cancelled: "<yellow>Transfer cancelled."
+  dialog.pay.title: "<gold>Confirm transfer"
+  dialog.pay.body: "<white>Send <yellow><amount> <symbol></yellow> to <yellow><target></yellow>?<newline><gray>Valid for <white><timeout></white> sec."
+  dialog.pay.confirm: "<green>Confirm"
+  dialog.pay.confirm-tooltip: "<gray>Send the transfer"
+  dialog.pay.cancel: "<red>Cancel"
+  dialog.pay.cancel-tooltip: "<gray>Do not send"
   eco.cleanup: "<green>Removed inactive accounts: <yellow><count></yellow>"
   general.reloaded: "<green>Configuration and language files reloaded."
 
@@ -42,6 +49,7 @@ messages:
   pay.offline-summary: "<green>You received <yellow><count></yellow> payments totaling <yellow><total></yellow>."
   pay.insufficient-funds: "<red>Insufficient funds. Your balance: <yellow><balance>"
   pay.target-max-balance: "<red>Player <yellow><target></yellow> has reached max balance (<yellow><max> <symbol></yellow>). Transfer cancelled."
+  pay.failed-refunded: "<red>Failed to save the transfer (<yellow><amount> <symbol></yellow>) — the funds were refunded to your balance."
 
   eco.give: "<green>Gave <yellow><amount></yellow> to <yellow><target></yellow>. New balance: <yellow><balance>"
   eco.take: "<green>Took <yellow><amount></yellow> from <yellow><target></yellow>. New balance: <yellow><balance>"

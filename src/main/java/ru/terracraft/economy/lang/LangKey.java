@@ -14,13 +14,19 @@ public enum LangKey {
     GENERAL_PAYCONFIRM("general.payconfirm"),
     GENERAL_PAYCONFIRM_REPLACED("general.payconfirm-replaced"),
     GENERAL_PAYCONFIRM_TIMEOUT("general.payconfirm-timeout"),
+    GENERAL_PAYCONFIRM_CANCELLED("general.payconfirm-cancelled"),
+    DIALOG_PAY_TITLE("dialog.pay.title"),
+    DIALOG_PAY_BODY("dialog.pay.body"),
+    DIALOG_PAY_CONFIRM("dialog.pay.confirm"),
+    DIALOG_PAY_CONFIRM_TOOLTIP("dialog.pay.confirm-tooltip"),
+    DIALOG_PAY_CANCEL("dialog.pay.cancel"),
+    DIALOG_PAY_CANCEL_TOOLTIP("dialog.pay.cancel-tooltip"),
 
     BALANCE_SELF("balance.self"),
     BALANCE_OTHER("balance.other"),
     BALANCE_TOP_HEADER("balance.top-header"),
     BALANCE_TOP_LINE("balance.top-line"),
     BALANCE_TOP_EMPTY("balance.top-empty"),
-
     PAY_SUCCESS_SENDER("pay.success-sender"),
     PAY_SUCCESS_TARGET("pay.success-target"),
     PAY_TAX_NOTICE("pay.tax-notice"),
@@ -30,6 +36,7 @@ public enum LangKey {
     PAY_OFFLINE_SUMMARY("pay.offline-summary"),
     PAY_INSUFFICIENT_FUNDS("pay.insufficient-funds"),
     PAY_TARGET_MAX_BALANCE("pay.target-max-balance"),
+    PAY_FAILED_REFUNDED("pay.failed-refunded"),
 
     ECO_GIVE("eco.give"),
     ECO_TAKE("eco.take"),

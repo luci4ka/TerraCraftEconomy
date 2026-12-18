@@ -20,6 +20,13 @@ messages:
   general.payconfirm: "<yellow>Подтвердите перевод <white><amount> <symbol></white> игроку <yellow><target></yellow>. Введите <white>/payconfirm</white> в течение <white><timeout></white> секунд."
   general.payconfirm-replaced: "<yellow>Предыдущий запрос (<white><old_amount> <symbol></white> → <yellow><old_target></yellow>) отменён. Подтвердите новый: <white><amount> <symbol></white> → <yellow><target></yellow>. Введите <white>/payconfirm</white> в течение <white><timeout></white> секунд."
   general.payconfirm-timeout: "<red>Нет активного перевода или время подтверждения истекло."
+  general.payconfirm-cancelled: "<yellow>Перевод отменён."
+  dialog.pay.title: "<gold>Подтверждение перевода"
+  dialog.pay.body: "<white>Перевести <yellow><amount> <symbol></yellow> игроку <yellow><target></yellow>?<newline><gray>Подтверждение действует <white><timeout></white> сек."
+  dialog.pay.confirm: "<green>Подтвердить"
+  dialog.pay.confirm-tooltip: "<gray>Отправить перевод"
+  dialog.pay.cancel: "<red>Отмена"
+  dialog.pay.cancel-tooltip: "<gray>Не отправлять"
   eco.cleanup: "<green>Удалено неактивных аккаунтов: <yellow><count></yellow>"
   general.reloaded: "<green>Конфигурация и языковые файлы перезагружены."
 
@@ -43,6 +50,7 @@ messages:
   pay.offline-summary: "<green>Вам доставлено <yellow><count></yellow> платежей на сумму <yellow><total></yellow>."
   pay.insufficient-funds: "<red>Недостаточно средств. Ваш баланс: <yellow><balance>"
   pay.target-max-balance: "<red>У игрока <yellow><target></yellow> достигнут максимум баланса (<yellow><max> <symbol></yellow>). Перевод отменён."
+  pay.failed-refunded: "<red>Не удалось сохранить перевод (<yellow><amount> <symbol></yellow>) — средства возвращены на ваш баланс."
 
   eco.give: "<green>Выдано <yellow><amount></yellow> игроку <yellow><target></yellow>. Новый баланс: <yellow><balance>"
   eco.take: "<green>Списано <yellow><amount></yellow> у <yellow><target></yellow>. Новый баланс: <yellow><balance>"

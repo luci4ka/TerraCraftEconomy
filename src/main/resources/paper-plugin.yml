@@ -13,10 +13,6 @@ dependencies:
       load: BEFORE
       required: true
       join-classpath: true
-    CommandAPI:
-      load: BEFORE
-      required: true
-      join-classpath: true
     MineSQL:
       load: BEFORE
       required: true
@@ -24,8 +20,15 @@ dependencies:
     PlaceholderAPI:
       load: AFTER
       required: false
+    VaultUnlocked:
+      load: BEFORE
+      required: false
+      join-classpath: true
 
 permissions:
   terracraft.economy.admin:
     description: "Доступ к админ-командам экономики (/eco)"
+    default: op
+  terracraft.economy.balance.others:
+    description: "Просмотр баланса других игроков (/balance <игрок>)"
     default: op

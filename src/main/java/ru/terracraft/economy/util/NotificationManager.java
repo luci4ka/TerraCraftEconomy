@@ -8,13 +8,16 @@ import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.title.Title;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import ru.terracraft.economy.config.PluginConfig;
 import ru.terracraft.economy.lang.LangKey;
 import ru.terracraft.economy.lang.LangManager;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 
 public class NotificationManager {
@@ -116,14 +119,26 @@ public class NotificationManager {
     /** Воспроизводит звук, если он включён в конфиге. */
     private void playSound(Player player, PluginConfig.NotifySection.SoundSection cfg) {
         if (!cfg.enabled) return;
+        Key key = parseSoundKey(cfg.key);
+        if (key == null) return;
         Sound sound = Sound.sound(
-                Key.key(cfg.key),
+                key,
                 Sound.Source.PLAYER,
                 cfg.volume,
                 cfg.pitch
         );
         // Emitter.self() обязателен для Adventure: звук следует за игроком.
         player.playSound(sound, Sound.Emitter.self());
+    }
+
+    private static Key parseSoundKey(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String trimmed = raw.trim();
+        int colon = trimmed.indexOf(':');
+        if (colon > 0) {
+            return Key.key(trimmed.substring(0, colon), trimmed.substring(colon + 1));
+        }
+        return Key.key(Key.MINECRAFT_NAMESPACE, trimmed);
     }
 
     // ============ Перевод выполнен (отправитель) ============
@@ -299,6 +314,36 @@ public class NotificationManager {
                         Map.of("amount", balance.toPlainString(),
                                 "symbol", config.economy.currencySymbol))
                 .color(NamedTextColor.AQUA));
+    }
+
+    // ============ Топ балансов ============
+
+    public void showTop(CommandSender sender, List<ru.terracraft.economy.db.PlayerRepository.TopEntry> top) {
+        if (top.isEmpty()) {
+            sender.sendMessage(langMsg(sender, LangKey.BALANCE_TOP_EMPTY, null));
+            return;
+        }
+
+        sender.sendMessage(langMsg(sender, LangKey.BALANCE_TOP_HEADER, null).color(NamedTextColor.GOLD));
+        int rank = 1;
+        for (var entry : top) {
+            String formatted = entry.balance()
+                    .setScale(config.economy.fractionalDigits, RoundingMode.HALF_UP)
+                    .toPlainString();
+            sender.sendMessage(langMsg(sender, LangKey.BALANCE_TOP_LINE, Map.of(
+                    "rank", String.valueOf(rank++),
+                    "name", entry.name(),
+                    "balance", formatted,
+                    "symbol", config.economy.currencySymbol
+            )));
+        }
+    }
+
+    private Component langMsg(CommandSender sender, LangKey key, Map<String, String> placeholders) {
+        if (sender instanceof Player player) {
+            return lang.msgNoPrefix(player, key, placeholders);
+        }
+        return lang.msgNoPrefix(key, placeholders);
     }
 
     // ============ Чек ============
